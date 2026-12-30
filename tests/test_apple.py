@@ -75,6 +75,8 @@ def test_write_live_jpeg_is_readable_and_reports_identifier(tmp_path: Path):
         assert image.getexif()[0x010F] == "Apple"
         assert image.getexif()[0x0110] == "Video to Live Photo"
     assert inspect_live_jpeg(output) == ASSET_ID
+    scan = source.read_bytes().split(b"\xff\xda", 1)[1]
+    assert output.read_bytes().endswith(scan)
 
 
 def test_write_live_mov_adds_identifier_and_timed_metadata(tmp_path: Path):

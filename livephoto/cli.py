@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from .core.models import OUTPUT_TARGETS, TARGET_ORDER, ConversionOptions
+from .core.models import ENCODERS, OUTPUT_TARGETS, RESOLUTIONS, TARGET_ORDER, ConversionOptions
 from .core.pipeline import Converter
 from .core.tools import Toolchain
 
@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("--cover", type=float, help="封面在原视频中的秒数，默认片段中点")
     convert.add_argument("--mute", action="store_true", help="移除声音")
     convert.add_argument("--quality", choices=("fast", "balanced", "high"), default="balanced")
+    convert.add_argument("--resolution", choices=RESOLUTIONS, default="original", help="限制输出分辨率，仅缩小")
+    convert.add_argument("--encoder", choices=ENCODERS, default="cpu", help="视频编码器，硬件不可用时回退 CPU")
     convert.add_argument(
         "--target",
         action="append",
@@ -46,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         cover_time=cover,
         mute=args.mute,
         quality=args.quality,
+        resolution=args.resolution,
+        encoder=args.encoder,
         targets=frozenset(args.target) if args.target else OUTPUT_TARGETS,
     )
     try:
@@ -56,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         bundle = converter.convert(options, progress=callback)
         result = {
             "output_directory": str(bundle.directory),
-            "manifest": str(bundle.manifest),
+            "files": [str(path) for path in bundle.files],
+            "encoder_used": bundle.encoder_used,
         }
         if args.json:
             print(json.dumps(result, ensure_ascii=False))

@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
+from threading import Event, Thread
 
-from .models import ConversionOptions, VideoInfo
+from .models import OUTPUT_FPS, ConversionOptions, VideoInfo
 from .tools import Toolchain
 
 
@@ -26,16 +28,61 @@ class ConversionCancelled(RuntimeError):
     pass
 
 
+def scale_filter(resolution: str) -> str:
+    if resolution == "original":
+        return "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    width, height = {"1080p": (1920, 1080), "720p": (1280, 720)}[resolution]
+    return (
+        f"scale=w='min(iw,if(gte(iw,ih),{width},{height}))':"
+        f"h='min(ih,if(gte(iw,ih),{height},{width}))':"
+        "force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+
+
+def clip_filter(scale: str, duration: float) -> str:
+    # A fractional seek can drop the final frame. Use the same 30 fps grid for
+    # previews and exports, padding only a missing tail before trimming it.
+    frames = round(duration * OUTPUT_FPS)
+    return (
+        f"fps={OUTPUT_FPS}:start_time=0,{scale},"
+        f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames}"
+    )
+
+
+def _codec_args(encoder: str, quality: str) -> list[str]:
+    preset, crf = QUALITY[quality]
+    if encoder == "nvenc":
+        speed = {"fast": "p2", "balanced": "p4", "high": "p6"}[quality]
+        return ["-c:v", "h264_nvenc", "-preset", speed, "-rc", "vbr", "-cq", crf, "-b:v", "0"]
+    if encoder == "qsv":
+        return ["-c:v", "h264_qsv", "-preset", preset, "-global_quality", crf]
+    if encoder == "amf":
+        return ["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", crf, "-qp_p", crf, "-qp_b", crf]
+    return ["-c:v", "libx264", "-preset", preset, "-crf", crf]
+
+
 def build_transcode_command(
     options: ConversionOptions,
     info: VideoInfo,
     toolchain: Toolchain,
     output: Path,
+    *,
+    cover_output: Path | None = None,
 ) -> list[str]:
-    preset, crf = QUALITY[options.quality]
+    video_filter = clip_filter(scale_filter(options.resolution), options.duration)
+    video_args = ["-map", "0:v:0", "-vf", video_filter]
+    if cover_output is not None:
+        # Split after frame-rate conversion so JPEG, MP4 and platform timestamps agree.
+        # Isolate the JPEG full-range conversion from the video branch.
+        graph = (
+            f"[0:v:0]{video_filter},format=yuv420p,split[clip][stills];"
+            f"[stills]select='eq(n,{options.cover_frame})',scale=iw:ih:out_range=full[cover]"
+        )
+        video_args = ["-filter_complex", graph, "-map", "[clip]"]
     command = [
         str(toolchain.ffmpeg),
         "-hide_banner",
+        "-nostdin",
         "-y",
         "-ss",
         f"{options.start_time:.6f}",
@@ -43,24 +90,14 @@ def build_transcode_command(
         str(options.input_path),
         "-t",
         f"{options.duration:.6f}",
-        "-map",
-        "0:v:0",
-        "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        "-c:v",
-        "libx264",
-        "-preset",
-        preset,
-        "-crf",
-        crf,
+        *video_args,
+        *_codec_args(options.encoder, options.quality),
         "-profile:v",
         "high",
-        "-level:v",
-        "4.1",
         "-pix_fmt",
-        "yuv420p",
+        "nv12" if options.encoder == "qsv" else "yuv420p",
         "-r",
-        "30",
+        str(OUTPUT_FPS),
         "-metadata:s:v:0",
         "rotate=0",
     ]
@@ -83,6 +120,10 @@ def build_transcode_command(
             str(output),
         ]
     )
+    if cover_output is not None:
+        command.extend([
+            "-map", "[cover]", "-frames:v", "1", "-q:v", "2", "-update", "1", str(cover_output),
+        ])
     return command
 
 
@@ -94,17 +135,22 @@ def build_cover_command(
     return [
         str(toolchain.ffmpeg),
         "-hide_banner",
+        "-nostdin",
         "-y",
         "-ss",
         f"{options.cover_time:.6f}",
         "-i",
         str(options.input_path),
+        "-map",
+        "0:v:0",
         "-frames:v",
         "1",
         "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        scale_filter(options.resolution),
         "-q:v",
         "2",
+        "-update",
+        "1",
         str(output),
     ]
 
@@ -127,6 +173,38 @@ def run_ffmpeg(
         shell=False,
         creationflags=creationflags,
     )
+    assert process.stdout is not None
+    done = Event()
+
+    def watch_cancel() -> None:
+        # Some drivers and damaged files produce no progress lines during startup.
+        while not done.wait(0.1):
+            if cancel and cancel():
+                with suppress(OSError):
+                    process.terminate()
+                return
+
+    watcher = Thread(target=watch_cancel, daemon=True) if cancel else None
+    if watcher:
+        watcher.start()
+    try:
+        _read_progress(process, duration, progress, cancel)
+    finally:
+        done.set()
+        if watcher:
+            watcher.join()
+        if process.returncode is None:
+            with suppress(OSError):
+                process.terminate()
+            process.wait()
+
+
+def _read_progress(
+    process: subprocess.Popen[str],
+    duration: float,
+    progress: Callable[[float], None] | None,
+    cancel: Callable[[], bool] | None,
+) -> None:
     assert process.stdout is not None
     last_progress = -1.0
     output_tail: list[str] = []
@@ -152,6 +230,8 @@ def run_ffmpeg(
             if progress:
                 progress(current)
     returncode = process.wait()
+    if cancel and cancel():
+        raise ConversionCancelled("用户取消了转换")
     if returncode != 0:
         detail = "\n".join(output_tail).strip()[-2000:] or f"FFmpeg 退出代码 {returncode}"
         raise TranscodeError(f"视频处理失败：{detail}")

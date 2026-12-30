@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,7 +13,9 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-from .iso_bmff import atom, parse_atoms
+from .iso_bmff import atom, mapped_file, parse_atoms
+from .jpeg import insert_exif
+from .models import cover_frame_index as cover_frame_index
 
 
 USER_TYPE = b"vivoMediaExtInfo"
@@ -65,13 +68,6 @@ def generate_live_photo_id(
     if re.fullmatch(r"[0-9a-f]{7}", token) is None:
         raise ValueError("vivo Live Photo ID 随机部分必须是 7 位十六进制字符")
     return f"{timestamp:013d}{token}00000000"
-
-
-def cover_frame_index(cover_seconds: float, fps: float, duration: float) -> int:
-    if cover_seconds < 0 or fps <= 0 or duration <= 0:
-        raise ValueError("vivo 封面帧参数无效")
-    last_frame = max(0, round(duration * fps) - 1)
-    return min(round(cover_seconds * fps), last_frame)
 
 
 def _build_payload(document: dict[str, object]) -> bytes:
@@ -203,7 +199,11 @@ def inspect_vivo_jpeg(path: Path) -> VivoMetadata:
 
 
 def inspect_vivo_mp4(path: Path) -> VivoMetadata:
-    data = path.read_bytes()
+    with mapped_file(path) as data:
+        return _inspect_mp4(data)
+
+
+def _inspect_mp4(data) -> VivoMetadata:
     matching = [
         item
         for item in parse_atoms(data)
@@ -257,7 +257,6 @@ def write_vivo_live_photo(
     taken_at = captured_at or datetime.now()
     date_text = taken_at.strftime("%Y:%m:%d %H:%M:%S")
     with Image.open(source_jpeg) as original:
-        image = original.convert("RGB")
         exif = original.getexif()
         exif[0x010F] = "vivo"
         exif[0x0110] = model.strip()
@@ -267,24 +266,12 @@ def write_vivo_live_photo(
         exif_ifd[0x9003] = date_text
         exif_ifd[0x9004] = date_text
         exif_ifd[0x9286] = "module: live_photo;"
-        save_args: dict[str, object] = {
-            "format": "JPEG",
-            "quality": 95,
-            "subsampling": 0,
-            "exif": exif,
-        }
-        if original.info.get("icc_profile"):
-            save_args["icc_profile"] = original.info["icc_profile"]
-        image.save(output_jpeg, **save_args)
-
-    output_jpeg.write_bytes(
-        output_jpeg.read_bytes() + _build_payload(_image_document(identifier, model.strip()))
-    )
-    output_mp4.write_bytes(
-        source_mp4.read_bytes()
-        + atom(
-            b"uuid",
-            USER_TYPE + _build_payload(_video_document(identifier, model.strip(), image_time)),
-        )
-    )
+        payload = exif.tobytes()
+    with output_jpeg.open("wb") as image_file:
+        image_file.write(insert_exif(source_jpeg.read_bytes(), payload))
+        image_file.write(_build_payload(_image_document(identifier, model.strip())))
+    metadata = _build_payload(_video_document(identifier, model.strip(), image_time))
+    with source_mp4.open("rb") as video, output_mp4.open("wb") as destination:
+        shutil.copyfileobj(video, destination, 1024 * 1024)
+        destination.write(atom(b"uuid", USER_TYPE + metadata))
     return verify_vivo_pair(output_jpeg, output_mp4)

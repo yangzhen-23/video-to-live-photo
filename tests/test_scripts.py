@@ -69,5 +69,4 @@ def test_verify_bundle_maps_targets_to_required_roles():
         "vivo_live_photo_video",
         "windows_photo",
         "windows_video",
-        "instructions",
     }

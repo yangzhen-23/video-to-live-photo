@@ -39,5 +39,5 @@ def test_public_documentation_describes_selective_multi_clip_workflow():
     assert "--target vivo --target windows" in readme
     assert "BatchConversionWorker" in architecture
     assert "只生成所选设备" in compatibility
-    assert "schema_version 当前为 3" in learning_guide
+    assert "只包含所选设备的媒体文件" in learning_guide
     assert "time_spinbox.py" in learning_guide

@@ -24,6 +24,12 @@ from livephoto.ui.main_window import MainWindow
 
 def load_capture_font(app: QApplication) -> str:
     system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    # The offscreen platform has no system font database. Register the same
+    # variable Latin, numeric and Chinese weights used by the Windows window.
+    for name in ("SegUIVar.ttf", "segoeui.ttf", "seguisb.ttf", "segoeuib.ttf", "msyhbd.ttc"):
+        font = system_root / "Fonts" / name
+        if font.is_file():
+            QFontDatabase.addApplicationFont(str(font))
     candidates = (
         system_root / "Fonts" / "msyh.ttc",
         system_root / "Fonts" / "Deng.ttf",
@@ -69,6 +75,7 @@ def main() -> None:
     args = build_parser().parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
     load_capture_font(app)
     if args.dialog:
         _apply_dark_palette(app)

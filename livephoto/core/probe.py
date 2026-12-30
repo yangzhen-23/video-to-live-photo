@@ -4,11 +4,37 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
+from threading import Lock
 
 from .models import VideoInfo
 from .tools import Toolchain, run_capture
+
+
+def source_key(path: Path) -> tuple[Path, int, int]:
+    stat = path.stat()
+    return path.resolve(), stat.st_size, stat.st_mtime_ns
+
+
+class ProbeCache:
+    """Reuse one probe per unchanged input within the current import/export session."""
+
+    def __init__(self, probe_fn: Callable[[Path, Toolchain], VideoInfo]) -> None:
+        self._probe = probe_fn
+        self._entries: dict[Path, tuple[int, int, VideoInfo]] = {}
+        self._lock = Lock()
+
+    def __call__(self, path: Path, toolchain: Toolchain) -> VideoInfo:
+        with self._lock:
+            key, size, mtime = source_key(path)
+            entry = self._entries.get(key)
+            if entry and entry[:2] == (size, mtime):
+                return entry[2]
+            info = self._probe(path, toolchain)
+            self._entries[key] = (size, mtime, info)
+            return info
 
 
 def _rate(value: str | int | float | None) -> float:

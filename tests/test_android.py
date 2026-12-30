@@ -10,7 +10,7 @@ from livephoto.core.android import (
     create_motion_photo,
     inspect_motion_photo,
 )
-from livephoto.core.jpeg import extract_standard_xmp, insert_xmp
+from livephoto.core.jpeg import extract_standard_xmp, insert_exif, insert_xmp
 
 
 def make_jpeg(path: Path) -> bytes:
@@ -88,3 +88,19 @@ def test_insert_xmp_rejects_non_jpeg_and_oversized_packet():
         insert_xmp(b"not an image", b"x")
     with pytest.raises(ValueError, match="过大"):
         insert_xmp(b"\xff\xd8\xff\xd9", b"x" * 70_000)
+
+
+def test_replace_exif_preserves_other_app1_segments(tmp_path: Path):
+    path = tmp_path / "photo.jpg"
+    original = make_jpeg(path)
+    packet = build_motion_xmp(20, 1000)
+    with_xmp = insert_xmp(original, packet)
+    exif = Image.Exif()
+    exif[0x010F] = "Apple"
+    replaced = insert_exif(with_xmp, exif.tobytes())
+    assert replaced.count(b"Exif\x00\x00") == 1
+    assert extract_standard_xmp(replaced) == packet
+    path.write_bytes(replaced)
+    with Image.open(path) as image:
+        assert image.getexif()[0x010F] == "Apple"
+        image.load()

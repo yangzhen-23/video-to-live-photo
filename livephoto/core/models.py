@@ -7,8 +7,18 @@ from pathlib import Path
 
 
 QUALITY_LEVELS = frozenset({"fast", "balanced", "high"})
+RESOLUTIONS = ("original", "1080p", "720p")
+ENCODERS = ("cpu", "auto", "nvenc", "qsv", "amf")
+OUTPUT_FPS = 30
 TARGET_ORDER = ("iphone", "android", "vivo", "windows")
 OUTPUT_TARGETS = frozenset(TARGET_ORDER)
+
+
+def cover_frame_index(cover_seconds: float, fps: float, duration: float) -> int:
+    if cover_seconds < 0 or fps <= 0 or duration <= 0:
+        raise ValueError("封面帧参数无效")
+    last_frame = max(0, round(duration * fps) - 1)
+    return min(round(cover_seconds * fps), last_frame)
 
 
 def _validate_clip(
@@ -25,7 +35,7 @@ def _validate_clip(
         raise ValueError("视频时长无效")
     if start_time + duration > source_duration + 1e-6:
         raise ValueError("所选片段超出视频时长")
-    if not start_time <= cover_time <= start_time + duration:
+    if not start_time <= cover_time <= start_time + duration + 1e-6:
         raise ValueError("封面时刻必须位于所选片段内")
 
 
@@ -69,6 +79,12 @@ class ConversionOptions:
     quality: str = "balanced"
     targets: frozenset[str] = OUTPUT_TARGETS
     segment_label: str = ""
+    resolution: str = "original"
+    encoder: str = "cpu"
+
+    @property
+    def cover_frame(self) -> int:
+        return cover_frame_index(self.cover_time - self.start_time, OUTPUT_FPS, self.duration)
 
     def validate(self, source_duration: float) -> None:
         _validate_clip(
@@ -79,6 +95,10 @@ class ConversionOptions:
         )
         if self.quality not in QUALITY_LEVELS:
             raise ValueError("画质档位无效")
+        if self.resolution not in RESOLUTIONS:
+            raise ValueError("输出分辨率无效")
+        if self.encoder not in ENCODERS:
+            raise ValueError("视频编码器无效")
         if not self.targets:
             raise ValueError("请至少选择一种兼容设备")
         if not self.targets <= OUTPUT_TARGETS:
@@ -95,15 +115,11 @@ class OutputFile:
 class OutputBundle:
     directory: Path
     outputs: tuple[OutputFile, ...]
-    manifest: Path
-    instructions: Path
+    encoder_used: str | None = None
 
     def by_role(self, role: str) -> Path | None:
         return next((item.path for item in self.outputs if item.role == role), None)
 
     @property
     def files(self) -> tuple[Path, ...]:
-        return tuple(item.path for item in self.outputs) + (
-            self.manifest,
-            self.instructions,
-        )
+        return tuple(item.path for item in self.outputs)

@@ -6,7 +6,7 @@ import math
 import re
 
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import QDoubleSpinBox
+from PySide6.QtWidgets import QAbstractSpinBox, QDoubleSpinBox
 
 
 def format_time(seconds: float) -> str:
@@ -56,6 +56,7 @@ class TimeSpinBox(QDoubleSpinBox):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.setDecimals(2)
         self.setSingleStep(0.1)
         self.setRange(0.0, 99_999.0)
@@ -79,12 +80,12 @@ class TimeSpinBox(QDoubleSpinBox):
                 else QValidator.State.Invalid
             )
             return state, text, position
-        state = (
-            QValidator.State.Acceptable
-            if self.minimum() <= value <= self.maximum()
-            else QValidator.State.Invalid
-        )
-        return state, text, position
+        # The first digits of a valid timestamp can be below a nonzero clip start.
+        if value < self.minimum():
+            return QValidator.State.Intermediate, text, position
+        if value > self.maximum():
+            return QValidator.State.Invalid, text, position
+        return QValidator.State.Acceptable, text, position
 
     def fixup(self, text: str) -> str:
         try:

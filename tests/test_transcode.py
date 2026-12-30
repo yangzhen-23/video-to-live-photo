@@ -100,7 +100,10 @@ def test_build_transcode_command_is_safe_and_compatible():
     assert command[command.index("-t") + 1] == "3.000000"
     assert "libx264" in command
     assert "yuv420p" in command
-    assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in command
+    filters = command[command.index("-vf") + 1]
+    assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in filters
+    assert "fps=30:start_time=0" in filters and "trim=end_frame=90" in filters
+    assert "-level:v" not in command
     assert "aac" in command
     assert "-progress" in command
     assert str(options().input_path) in command

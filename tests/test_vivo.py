@@ -125,6 +125,7 @@ def test_writes_readable_vivo_pair_with_matching_metadata(tmp_path: Path):
     assert output_jpeg.stem == output_mp4.stem
     assert source_jpeg.read_bytes() == source_jpeg_bytes
     assert source_mp4.read_bytes() == source_mp4_bytes
+    assert source_jpeg_bytes.split(b"\xff\xda", 1)[1] in output_jpeg.read_bytes()
     with Image.open(output_jpeg) as image:
         image.load()
         exif = image.getexif()

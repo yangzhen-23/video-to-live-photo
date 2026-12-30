@@ -67,17 +67,13 @@ def test_clip_segment_reuses_time_validation():
 def test_data_models_keep_paths_and_stream_details():
     info = VideoInfo(duration=6.0, width=1920, height=1080, fps=30.0, has_audio=True)
     photo = Path("成品/IMG_20260718_120000.jpg")
-    manifest = Path("成品/manifest.json")
-    instructions = Path("成品/使用说明.txt")
     bundle = OutputBundle(
         directory=Path("成品"),
         outputs=(models.OutputFile("vivo_live_photo_image", photo),),
-        manifest=manifest,
-        instructions=instructions,
     )
     assert info.aspect_ratio == pytest.approx(16 / 9)
     assert bundle.by_role("vivo_live_photo_image") == photo
     assert bundle.by_role("iphone_photo") is None
-    assert bundle.files == (photo, manifest, instructions)
+    assert bundle.files == (photo,)
     with pytest.raises(AttributeError):
         info.width = 1

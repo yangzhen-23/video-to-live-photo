@@ -3,7 +3,20 @@
 from __future__ import annotations
 
 import struct
+from contextlib import contextmanager
 from dataclasses import dataclass
+from mmap import ACCESS_READ, mmap
+from pathlib import Path
+
+
+@contextmanager
+def mapped_file(path: Path):
+    """Read only requested slices of a media file, including on Windows."""
+    with path.open("rb") as stream:
+        if not path.stat().st_size:
+            raise ValueError(f"文件为空：{path.name}")
+        with mmap(stream.fileno(), 0, access=ACCESS_READ) as data:
+            yield data
 
 
 CONTAINER_TYPES = {
@@ -40,13 +53,17 @@ class Atom:
         return bytes(data[self.start : self.end])
 
 
-def atom(kind: bytes, payload: bytes) -> bytes:
+def atom_header(kind: bytes, length: int) -> bytes:
     if len(kind) != 4:
         raise ValueError("ISO-BMFF atom 类型必须是 4 字节")
-    size = len(payload) + 8
+    size = length + 8
     if size <= 0xFFFFFFFF:
-        return struct.pack(">I4s", size, kind) + payload
-    return struct.pack(">I4sQ", 1, kind, len(payload) + 16) + payload
+        return struct.pack(">I4s", size, kind)
+    return struct.pack(">I4sQ", 1, kind, length + 16)
+
+
+def atom(kind: bytes, payload: bytes) -> bytes:
+    return atom_header(kind, len(payload)) + payload
 
 
 def parse_atoms(data: bytes | bytearray, start: int = 0, end: int | None = None) -> list[Atom]:

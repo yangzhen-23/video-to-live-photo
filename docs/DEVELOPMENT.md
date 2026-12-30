@@ -61,7 +61,7 @@ $bundle = Get-ChildItem verification\output -Directory |
 .\.venv\Scripts\python.exe scripts\verify_bundle.py $bundle.FullName
 ~~~
 
-独立校验结果应包含 9 个已验证项目、Apple/vivo 配对信息和 H.264/AAC 视频信息。
+独立校验结果应包含 7 个已验证媒体文件、Apple/vivo 配对信息和 H.264/AAC 视频信息。
 
 ## Windows 构建
 
@@ -74,9 +74,12 @@ $bundle = Get-ChildItem verification\output -Directory |
 1. 安装开发依赖（可用 -SkipInstall 跳过）。
 2. 准备内置 FFmpeg。
 3. 使用 PyInstaller 生成 dist/视频转Live图。
-4. 复制 README、LICENSE、NOTICE、第三方声明和兼容性文档。
+4. 复制离线版 [Windows 使用指南](README.md)、LICENSE、NOTICE、第三方声明和兼容性文档。
+5. 检查 FFmpeg 是否只有一份，离屏启动打包程序，成功后在 dist 中生成带版本号的 ZIP。
 
-发布时必须压缩整个 dist/视频转Live图 目录，不能只发布 EXE。
+已有完整开发环境时，可用 `-PythonPath` 指定其 Python 可执行文件并加 `-SkipInstall`。默认脚本会使用项目的 `.venv`。
+
+发布时使用脚本生成的完整 ZIP，其中包含 EXE 依赖的运行环境。
 
 ## 发布检查
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+import shutil
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from .iso_bmff import mapped_file
 from .jpeg import extract_standard_xmp, insert_xmp
 
 
@@ -74,14 +76,19 @@ def create_motion_photo(
 ) -> None:
     if not _valid_motion_name(output_path):
         raise ValueError("Android 动态照片文件名必须以 MP.jpg 结尾")
-    video = mp4_path.read_bytes()
-    packet = build_motion_xmp(len(video), presentation_us)
+    packet = build_motion_xmp(mp4_path.stat().st_size, presentation_us)
     still = insert_xmp(jpeg_path.read_bytes(), packet)
-    output_path.write_bytes(still + video)
+    with output_path.open("wb") as output, mp4_path.open("rb") as video:
+        output.write(still)
+        shutil.copyfileobj(video, output, 1024 * 1024)
 
 
 def inspect_motion_photo(path: Path) -> MotionPhotoInfo:
-    data = path.read_bytes()
+    with mapped_file(path) as data:
+        return _inspect_motion_photo(data)
+
+
+def _inspect_motion_photo(data) -> MotionPhotoInfo:
     packet = extract_standard_xmp(data)
     try:
         root = ET.fromstring(packet)

@@ -48,22 +48,22 @@ class Toolchain:
         if path_value:
             candidates.append(Path(path_value))
 
-        if imageio_getter is _AUTO_IMAGEIO:
+        ffmpeg = next((item.resolve() for item in candidates if item.is_file()), None)
+        if ffmpeg is None and imageio_getter is _AUTO_IMAGEIO:
             try:
                 from imageio_ffmpeg import get_ffmpeg_exe
 
-                getter: Callable[[], str] | None = get_ffmpeg_exe
+                imageio_getter = get_ffmpeg_exe
             except ImportError:
-                getter = None
-        else:
-            getter = imageio_getter  # type: ignore[assignment]
-        if getter is not None:
+                imageio_getter = None
+        if ffmpeg is None and callable(imageio_getter):
             try:
-                candidates.append(Path(getter()))
+                fallback = Path(imageio_getter())
+                if fallback.is_file():
+                    ffmpeg = fallback.resolve()
             except (RuntimeError, OSError):
                 pass
 
-        ffmpeg = next((item.resolve() for item in candidates if item.is_file()), None)
         if ffmpeg is None:
             raise RuntimeError(
                 "找不到 FFmpeg。请先双击“安装依赖.bat”，再重新启动程序。"

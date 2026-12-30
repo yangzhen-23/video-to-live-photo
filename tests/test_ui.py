@@ -246,12 +246,7 @@ def test_unchecked_checkbox_indicator_remains_visible_on_hover():
 
 
 def test_conversion_worker_emits_progress_and_completion(tmp_path: Path):
-    bundle = OutputBundle(
-        tmp_path,
-        (),
-        tmp_path / "manifest.json",
-        tmp_path / "使用说明.txt",
-    )
+    bundle = OutputBundle(tmp_path, ())
 
     class FakeConverter:
         def convert(self, options, progress, cancel):
@@ -271,12 +266,7 @@ def test_conversion_worker_emits_progress_and_completion(tmp_path: Path):
 
 def _batch_bundle(tmp_path: Path, name: str) -> OutputBundle:
     directory = tmp_path / name
-    return OutputBundle(
-        directory,
-        (),
-        directory / "manifest.json",
-        directory / "使用说明.txt",
-    )
+    return OutputBundle(directory, ())
 
 
 def test_batch_conversion_worker_runs_segments_and_aggregates_progress(tmp_path: Path):
@@ -355,3 +345,104 @@ def test_batch_conversion_worker_cancel_stops_remaining_segments(tmp_path: Path)
 
     assert calls == [options[0]]
     assert failed == ["用户取消了转换"]
+
+
+def test_switch_preserves_highlight_and_editing_path_invalidates_old_video(app, tmp_path: Path):
+    first, other = tmp_path / "first.mp4", tmp_path / "other.mp4"
+    first.touch()
+    other.touch()
+    window = MainWindow()
+    window.input_edit.setText(str(first))
+    window.apply_video_info(VideoInfo(12, 1280, 720, 30, True))
+    window.target_checks["windows"].setChecked(True)
+    window.add_segment()
+    window.add_segment()
+    window.segment_list.setCurrentRow(0)
+    assert window.segment_list.currentRow() == 0
+    window.cover_spin.setValue(1.15)
+    window.segment_list.setCurrentRow(2)
+    assert window.start_spin.value() == 6
+    assert window._build_conversion_options()[0].cover_time == 1.15
+    window.input_edit.setText(str(other))
+    assert window._video_info is None
+    assert not window.convert_button.isEnabled()
+    window.close()
+
+
+def test_multi_video_batch_keeps_per_source_times_and_global_options(app, tmp_path: Path, monkeypatch):
+    first, second = tmp_path / "one.mov", tmp_path / "two.mov"
+    first.touch()
+    second.touch()
+    monkeypatch.setattr("livephoto.ui.main_window.Toolchain.discover", lambda: object())
+    streams = {
+        first: VideoInfo(12, 1280, 720, 30, True),
+        second: VideoInfo(1.999, 720, 1280, 24, False),
+    }
+    monkeypatch.setattr("livephoto.ui.main_window.probe_video", lambda source, tools: streams[source])
+    window = MainWindow()
+    window.set_input_paths([str(first), str(second)])
+    loop = QEventLoop()
+    window._probe_thread.finished.connect(loop.quit)
+    QTimer.singleShot(3000, loop.quit)
+    loop.exec()
+    window.target_checks["android"].setChecked(True)
+    window.layout_combo.setCurrentIndex(1)
+    window.resolution_combo.setCurrentIndex(1)
+    window.encoder_combo.setCurrentIndex(1)
+    window.segment_list.setCurrentRow(1)
+    assert window.duration_spin.value() == 1.99
+    assert window.input_edit.text() == str(second)
+    assert window._video_info == streams[second]
+    window.cover_spin.setValue(1.99)
+    options = window._build_conversion_options()
+    assert [option.input_path for option in options] == [first, second]
+    assert [option.cover_time for option in options] == [1.5, 1.99]
+    assert all(o.resolution == "1080p" and o.encoder == "auto" for o in options)
+    window.remove_segment()
+    assert window.input_edit.text() == str(first)
+    window.close()
+
+
+def test_parallel_worker_bounds_active_jobs_and_returns_input_order(app, tmp_path: Path):
+    from threading import Barrier
+
+    barrier = Barrier(2)
+
+    class ParallelConverter:
+        def convert(self, index, progress, cancel):
+            assert not cancel()
+            progress(10, "处理中")
+            if index < 2:
+                barrier.wait(timeout=3)
+            progress(100, "完成")
+            return _batch_bundle(tmp_path, str(index))
+
+    results, failures = [], []
+    worker = worker_module.BatchConversionWorker(ParallelConverter(), range(3), max_workers=2)
+    worker.completed.connect(results.append)
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert failures == []
+    assert [bundle.directory.name for bundle in results[0]] == ["0", "1", "2"]
+
+
+def test_parallel_error_keeps_finished_jobs_and_stops_new_work(app, tmp_path: Path):
+    from threading import Event
+
+    release = Event()
+    saved, errors = [], []
+
+    class FailingConverter:
+        def convert(self, index, progress, cancel):
+            if index == 0:
+                raise RuntimeError("磁盘错误")
+            assert index == 1
+            release.wait(timeout=0.1)
+            return _batch_bundle(tmp_path, str(index))
+
+    worker = worker_module.BatchConversionWorker(FailingConverter(), range(4), max_workers=2)
+    worker.saved.connect(lambda index, bundle: saved.append(index))
+    worker.failed.connect(errors.append)
+    worker.run()
+    assert errors == ["片段 1：磁盘错误"]
+    assert saved == [1]

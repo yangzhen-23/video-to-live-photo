@@ -10,7 +10,10 @@ from pathlib import Path
 
 from PIL import Image
 
-from .iso_bmff import Atom, atom, child_atoms, first_child, parse_atoms, patch_chunk_offsets
+from .iso_bmff import (
+    Atom, atom, atom_header, child_atoms, first_child, mapped_file, parse_atoms, patch_chunk_offsets,
+)
+from .jpeg import insert_exif
 
 
 CONTENT_KEY = b"com.apple.quicktime.content.identifier"
@@ -53,20 +56,12 @@ def apple_maker_note(asset_id: str) -> bytes:
 def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
     note = apple_maker_note(asset_id)
     with Image.open(source) as original:
-        image = original.convert("RGB")
         exif = original.getexif()
         exif[0x010F] = "Apple"
         exif[0x0110] = "Video to Live Photo"
         exif[0x927C] = note
-        save_args: dict[str, object] = {
-            "format": "JPEG",
-            "quality": 95,
-            "subsampling": 0,
-            "exif": exif,
-        }
-        if original.info.get("icc_profile"):
-            save_args["icc_profile"] = original.info["icc_profile"]
-        image.save(output, **save_args)
+        payload = exif.tobytes()
+    output.write_bytes(insert_exif(source.read_bytes(), payload))
 
 
 def inspect_live_jpeg(path: Path) -> str:
@@ -251,7 +246,11 @@ def write_live_mov(
     identifier = _canonical_asset_id(asset_id)
     if duration <= 0 or not 0 <= still_time <= duration:
         raise ValueError("Apple 封面时刻必须位于视频片段内")
-    data = source.read_bytes()
+    with mapped_file(source) as data:
+        _write_mov(data, output, identifier, still_time, duration)
+
+
+def _write_mov(data, output: Path, identifier: str, still_time: float, duration: float) -> None:
     top, _ftyp, mdat, moov = _top_required(data)
     timescale = _movie_timescale(data, moov)
     tracks = [item for item in child_atoms(data, moov) if item.type == b"trak"]
@@ -266,11 +265,11 @@ def write_live_mov(
     cover_ticks = min(max(0, cover_ticks), max_tick)
 
     prefix = b"".join(item.raw(data) for item in top if item.type not in {b"mdat", b"moov"})
-    old_media = data[mdat.payload_start : mdat.end]
-    new_mdat = atom(b"mdat", old_media + TIMED_SAMPLE)
-    new_media_start = len(prefix) + (16 if new_mdat[:4] == b"\x00\x00\x00\x01" else 8)
+    media_size = mdat.end - mdat.payload_start
+    header = atom_header(b"mdat", media_size + len(TIMED_SAMPLE))
+    new_media_start = len(prefix) + len(header)
     delta = new_media_start - mdat.payload_start
-    sample_offset = new_media_start + len(old_media)
+    sample_offset = new_media_start + media_size
 
     patched_moov = patch_chunk_offsets(moov.raw(data), delta)
     parsed_patched_moov = parse_atoms(patched_moov)[0]
@@ -283,7 +282,13 @@ def write_live_mov(
         sample_offset,
     )
     new_moov = atom(b"moov", original_children + additions)
-    output.write_bytes(prefix + new_mdat + new_moov)
+    with output.open("wb") as stream:
+        stream.write(prefix)
+        stream.write(header)
+        for pos in range(mdat.payload_start, mdat.end, 1024 * 1024):
+            stream.write(data[pos : min(mdat.end, pos + 1024 * 1024)])
+        stream.write(TIMED_SAMPLE)
+        stream.write(new_moov)
 
 
 def _first_chunk_offset(data: bytes, trak: Atom) -> int:
@@ -324,7 +329,11 @@ def _cover_ticks(data: bytes, trak: Atom) -> int:
 
 
 def inspect_live_mov(path: Path) -> LiveMovInfo:
-    data = path.read_bytes()
+    with mapped_file(path) as data:
+        return _inspect_mov(data)
+
+
+def _inspect_mov(data) -> LiveMovInfo:
     _top, _ftyp, _mdat, moov = _top_required(data)
     timescale = _movie_timescale(data, moov)
     moov_bytes = moov.raw(data)

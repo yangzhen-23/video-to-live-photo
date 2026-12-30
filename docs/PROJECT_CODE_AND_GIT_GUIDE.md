@@ -6,7 +6,7 @@
 >
 > 项目仓库：[yangzhen-23/video-to-live-photo](https://github.com/yangzhen-23/video-to-live-photo)
 >
-> 文档对应版本：v0.2.0 之后的 main 分支
+> 核心流程更新至 v0.4.2，Git 教程保留早期版本示例
 
 ---
 
@@ -143,7 +143,7 @@ H.264 和 AAC 是“编码格式”。可以把容器理解成 ZIP 文件，把�
 
 SHA-256 会把任意文件计算成固定长度的十六进制字符串。文件只要改变一个字节，哈希通常就会完全不同。
 
-项目在 manifest.json 中记录每个结果文件的文件名、角色、字节大小和 SHA-256，用来判断传输软件有没有改写文件。
+校验旧版成品时，校验工具会读取已有的 manifest.json，用其中的 SHA-256 检查文件内容。新版成品直接通过媒体结构和配对信息校验。
 
 ### 3.5 GUI 主线程
 
@@ -216,12 +216,11 @@ flowchart TD
     E --> F["用户添加片段并选择目标设备"]
     F --> G["MainWindow.start_conversion"]
     G --> H["每个片段创建一个 ConversionOptions"]
-    H --> I["BatchConversionWorker 依次调用 Converter.convert"]
+    H --> I["BatchConversionWorker 调用 Converter.convert"]
     I --> J["每个片段只转码一次并提取一次封面"]
     J --> K["只运行所选平台的封装"]
     K --> L["反向解析校验"]
-    L --> M["写 manifest 和使用说明"]
-    M --> N["临时目录改名为最终目录"]
+    L --> N["临时目录改名为最终目录"]
     N --> O["GUI 显示完成"]
 ~~~
 
@@ -238,13 +237,9 @@ Converter 不直接往最终目录逐个写文件，而是创建 .livephoto-xxxx
 | 进度范围 | 工作 |
 |---|---|
 | 0%～5% | 探测视频、校验参数 |
-| 5%～35% | 生成 Windows MP4 |
-| 35%～60% | 生成 Apple MOV 来源 |
-| 60%～70% | 提取 JPEG 封面 |
-| 70%～82% | Apple 封装 |
-| 82%～88% | Android 封装 |
-| 88%～93% | vivo/iQOO 封装 |
-| 93%～100% | 校验、清单和发布目录 |
+| 5%～78% | 一次解码，同步生成共用 MP4 与 JPEG |
+| 78%～90% | 按实际选择的设备分配封装进度 |
+| 90%～100% | 校验并发布成品目录 |
 
 report 内部保证进度不会倒退。FFmpeg 的小数进度会映射到对应阶段的百分比区间。
 
@@ -331,7 +326,7 @@ validate 是统一守门员：
 
 ### 7.4 OutputBundle
 
-`OutputFile` 使用 role 和 path 描述一个实际成品。`OutputBundle.outputs` 只保存本次真正生成的平台文件，`by_role()` 可以按角色查询，未生成的角色返回 None；files 属性再附加 manifest 和说明文件。
+`OutputFile` 使用 role 和 path 描述一个实际成品。`OutputBundle.outputs` 只保存本次真正生成的平台文件，`by_role()` 可以按角色查询，未生成的角色返回 None。`files` 属性只包含所选设备的媒体文件路径。
 
 ---
 
@@ -405,7 +400,7 @@ CRF 通常越小，质量越高、文件越大。
 
 ### 9.3 build_cover_command
 
-从 cover_time 指定时刻提取一帧，以 JPEG 质量参数 2 保存。
+该函数保留了单独提取 JPEG 的能力。主流程使用 `build_transcode_command` 同时生成视频和封面，先按 30 fps 对齐，再通过 `split` 和 `select` 选择指定帧。封面时间等于片段结束时间时，取最后一个有效帧。
 
 ### 9.4 run_ffmpeg
 
@@ -658,25 +653,21 @@ Converter 是总导演，负责协调模块而不是重复实现每个平台协�
 3. 清洗文件名；
 4. 创建最终路径和临时目录；
 5. 生成 Apple UUID 与 vivo ID；
-6. 转码一个共用 H.264/AAC MP4；
-7. 提取一个共用 JPEG；
-8. 按 targets 选择性封装 Apple、Android、vivo 或复制 Windows 文件；
+6. 计算封面帧序号，选择编码器。
+7. 一次调用 FFmpeg 同步生成共用 MP4 和 JPEG。
+8. 按 targets 封装 Apple、Android、vivo 或将共用文件重命名为 Windows 成品。
 9. 只反向校验所选目标；
 10. 删除共用临时文件；
-11. 写只包含所选设备章节的使用说明；
-12. 计算实际输出的哈希并写 manifest；
-13. 原子发布目录；
-14. 返回按角色组织的 OutputBundle。
+11. 检查媒体文件大小并原子发布目录。
+12. 返回按角色组织的 OutputBundle。
 
 ### 14.3 异常安全
 
 主体放在 try/except BaseException 中。只要没有成功发布，临时目录就会被删除，然后使用 raise 继续抛出原异常。
 
-### 14.4 manifest
+### 14.4 成品校验
 
-schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 可以为空，files 只记录实际生成的角色、名称、大小和哈希。
-
-版本字段允许未来区分新旧清单结构。
+每段只保存所选设备的照片和视频。独立校验脚本先根据文件名找到 iPhone、vivo 和 Windows 的照片与视频，再检查 Android 的单文件动态照片。遇到旧版清单时，脚本会同时校验文件大小和哈希。
 
 ---
 
@@ -686,13 +677,18 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 
 - [main_window.py](../livephoto/ui/main_window.py)
 - [worker.py](../livephoto/ui/worker.py)
+- [preview.py](../livephoto/ui/preview.py)
+- [editor.py](../livephoto/ui/editor.py)
+- [audio.py](../livephoto/ui/audio.py)
+- [icons.py](../livephoto/ui/icons.py)
+- [controls.py](../livephoto/ui/controls.py)
 - [time_spinbox.py](../livephoto/ui/time_spinbox.py)
 - [theme.py](../livephoto/ui/theme.py)
 - [qt_compat.py](../livephoto/qt_compat.py)
 
 ### 15.1 界面分区
 
-MainWindow 使用卡片式流程：
+MainWindow 支持预览剪辑和批量列表两种布局。常用操作如下。
 
 1. 选择视频；
 2. 用共享编辑区添加、切换片段并设置封面；
@@ -700,13 +696,15 @@ MainWindow 使用卡片式流程：
 4. 选择保存位置；
 5. 显示进度、日志和按钮。
 
-QScrollArea 让小屏幕可以滚动。
+生成按钮和保存位置固定在窗口底部，QScrollArea 让小屏幕可以单独滚动编辑区。
+
+预览区的扬声器按钮控制本机试听，状态存入 QSettings 的 `previewMuted`。导出区的开关控制 `ConversionOptions.mute`。预览时使用解码后的声音进度选取视频帧，切到静音后通过计时器继续播放。
 
 ### 15.2 DropArea
 
-DropArea 继承 QFrame，并声明 file_dropped Signal。
+DropArea 继承 QWidget，自绘视频帧与拖放区。
 
-dragEnterEvent 判断拖入内容是否包含本地文件；dropEvent 取得路径并发出信号；MainWindow 的 set_input_path 接收信号。
+dragEnterEvent 判断拖入内容是否包含本地文件。dropEvent 取得路径列表并发出 files_dropped 信号，MainWindow 的 set_input_paths 接收信号。
 
 发送者不必了解接收者内部实现，这就是 Signal/Slot 的解耦。
 
@@ -716,7 +714,7 @@ dragEnterEvent 判断拖入内容是否包含本地文件；dropEvent 取得路�
 
 ### 15.4 片段列表与设备选择
 
-MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值；删除后重新编号。四个设备复选框默认都不选，至少选中一项后转换按钮才会启用。
+MainWindow 使用 `list[Clip]` 为每段保存源文件路径、视频信息和 `ClipSegment`。编辑时只更新当前行，切换列表项后加载对应视频与时间。首次使用需要选中至少一种设备，此后会恢复上次选择。
 
 ### 15.5 视频探测线程
 
@@ -726,15 +724,15 @@ set_input_path：
 2. 创建 ProbeWorker；
 3. worker.moveToThread；
 4. thread.started 连接 worker.run；
-5. succeeded 连接 apply_video_info；
-6. failed 连接 _probe_failed；
+5. succeeded 连接 _imported，传递成功读取的视频和错误信息。
+6. 全部失败时，_probe_failed 会展开错误详情。
 7. finished 负责退出和 deleteLater。
 
 MainWindow 保存 worker 和 thread 引用非常重要。局部对象若被垃圾回收，后台工作可能提前消失，这正是早期界面卡在“正在读取视频信息”的根源。
 
 ### 15.6 转换线程和取消
 
-BatchConversionWorker 保存 threading.Event，并依次处理每个 ConversionOptions：
+BatchConversionWorker 保存 threading.Event，按用户设置串行或并行处理 ConversionOptions。并行时最多运行两个任务。
 
 - cancel 调用 Event.set；
 - Converter 定期调用 Event.is_set；
@@ -816,7 +814,7 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 
 [查看文件](../scripts/verify_bundle.py)
 
-独立验收 manifest、哈希、Apple UUID、Android 内嵌视频、vivo ID、JPEG 可读性、H.264/AAC 和时长。
+独立验收 Apple UUID、Android 内嵌视频、vivo ID、JPEG 可读性、H.264/AAC 和时长。
 
 ### 17.4 dump_mov_atoms.py
 
@@ -849,7 +847,7 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 | test_android.py | XMP、视频附加、损坏数据 |
 | test_apple.py | MakerNote、MOV 轨道、offset |
 | test_vivo.py | 脱敏结构、ID、EXIF、配对 |
-| test_pipeline.py | 阶段、manifest、失败清理 |
+| test_pipeline.py | 阶段、成品文件、失败清理 |
 | test_ui.py | 控件、线程、同步、busy 状态 |
 | test_cli.py | CLI 参数和 JSON |
 | test_scripts.py | 辅助脚本直接运行 |
@@ -864,7 +862,7 @@ tmp_path 提供临时目录；monkeypatch 临时替换函数和环境；parametr
 ~~~powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m pytest tests\test_pipeline.py -q
-.\.venv\Scripts\python.exe -m pytest tests\test_pipeline.py::test_converter_runs_stages_and_publishes_manifest -q
+.\.venv\Scripts\python.exe -m pytest tests\test_pipeline.py::test_converter_runs_stages_and_publishes_only_media -q
 ~~~
 
 ---
@@ -1810,7 +1808,7 @@ git switch -c rescue/my-work
 - 文件是否改名；
 - vivo JPG/MP4 是否同名；
 - 是否都在 DCIM/Camera；
-- manifest 哈希是否一致；
+- 传输前后文件大小是否一致；
 - 聊天软件是否压缩；
 - 相册是否重新扫描。
 
@@ -1836,7 +1834,7 @@ git switch -c rescue/my-work
 1. 源码启动 GUI；
 2. 生成测试视频；
 3. 运行一次 CLI；
-4. 打开 manifest；
+4. 打开成品目录；
 5. 比较平台文件大小。
 
 ### 第二阶段：读 Python 项目
@@ -1892,7 +1890,7 @@ git switch -c learning/git-practice
 1. 状态栏显示输出文件数量；
 2. 添加“复制成品路径”；
 3. CLI 增加 --version；
-4. manifest 增加程序版本；
+4. 在命令行 JSON 结果中增加程序版本；
 5. 增加封面预览；
 6. 支持用户选择 fps；
 7. 增加一键重新校验。
@@ -1922,7 +1920,7 @@ git switch -c learning/git-practice
 | Hash | 根据文件内容生成的指纹 |
 | ISO-BMFF | MP4/MOV 的基础容器结构 |
 | MakerNote | EXIF 中厂商自定义区域 |
-| manifest | 输出文件清单 |
+| manifest | 旧版输出文件清单 |
 | metadata | 描述媒体的信息 |
 | pytest | Python 自动测试框架 |
 | Qt/PySide6 | GUI 框架及 Python 绑定 |

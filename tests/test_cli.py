@@ -48,12 +48,7 @@ def test_cli_json_success_uses_middle_cover_by_default(monkeypatch, tmp_path: Pa
     result_dir.mkdir()
     photo = result_dir / "a.jpg"
     photo.write_bytes(b"x")
-    bundle = OutputBundle(
-        result_dir,
-        (OutputFile("windows_photo", photo),),
-        result_dir / "manifest.json",
-        result_dir / "使用说明.txt",
-    )
+    bundle = OutputBundle(result_dir, (OutputFile("windows_photo", photo),))
 
     class FakeConverter:
         def __init__(self, _tools):
@@ -83,16 +78,13 @@ def test_cli_json_success_uses_middle_cover_by_default(monkeypatch, tmp_path: Pa
     assert captured["options"].cover_time == 2.0
     assert captured["options"].targets == OUTPUT_TARGETS
     assert output["output_directory"] == str(result_dir)
+    assert output["files"] == [str(photo)]
+    assert "manifest" not in output
 
 
 def test_cli_passes_only_explicit_targets(monkeypatch, tmp_path: Path):
     captured = {}
-    bundle = OutputBundle(
-        tmp_path,
-        (),
-        tmp_path / "manifest.json",
-        tmp_path / "使用说明.txt",
-    )
+    bundle = OutputBundle(tmp_path, ())
 
     class FakeConverter:
         def __init__(self, _tools):

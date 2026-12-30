@@ -8,7 +8,9 @@ from livephoto.qt_compat import prepare_qt_runtime
 
 prepare_qt_runtime()
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QValidator
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from livephoto.ui.time_spinbox import TimeSpinBox, format_time, parse_time
@@ -69,3 +71,16 @@ def test_time_spin_box_marks_partial_input_as_intermediate(app):
     state, _text, _position = spin.validate("01:", 3)
 
     assert state == QValidator.State.Intermediate
+
+
+def test_typing_cover_time_accepts_prefix_below_clip_start(app):
+    spin = TimeSpinBox()
+    spin.setKeyboardTracking(False)
+    spin.setRange(240.35, 243.35)
+    spin.setValue(242.01)
+    spin.selectAll()
+    QTest.keyClicks(spin, "04:01.33")
+    QTest.keyClick(spin, Qt.Key.Key_Return)
+
+    assert spin.value() == pytest.approx(241.33)
+    assert spin.text() == "04:01.33"
